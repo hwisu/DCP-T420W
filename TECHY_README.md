@@ -32,6 +32,21 @@ The two v1.3.4 reports are community compatibility confirmations, not a full
 feature-by-feature test matrix. They do not establish compatibility of
 Brother's separate ICA scanner driver.
 
+## Changes in 1.5.2
+
+- The print filter now maps standalone IPP paper types such as
+  `media-type=photographic-glossy` to their PPD choices. An explicit
+  `MediaType` takes precedence when both are present.
+- `brscan --status` exits with code 1 on connection errors, HTTP failures
+  or missing state information. A normal scan can still proceed if the
+  preliminary status query fails.
+- Each page is fetched without using the URL cache and written atomically.
+  When a scanner sends a PDF, `brscan` checks that its first page opens and
+  rejects PDF data for image output. Use `--raw` to save the exact response.
+- `make check` checks the local build and both PPD filter routes without
+  requiring an installed driver. The package build reads the default version
+  from the PPD and checks both architectures in all three executables.
+
 ## Changes in 1.5.0
 
 - Use `APAirPrint: True` to select macOS' native colour switch and **Media &
@@ -151,7 +166,7 @@ certificate. Gatekeeper will refuse a plain double-click, so either
 **right-click the `.pkg` → Open**, or:
 
 ```sh
-sudo installer -pkg DCP-T420W-1.5.1.pkg -target /
+sudo installer -pkg DCP-T420W-1.5.2.pkg -target /
 ```
 
 Everything inside is a universal binary (arm64 + x86_64) with no runtime
@@ -263,7 +278,7 @@ cat > /tmp/sharing.plist <<'EOF'
 </dict></array></plist>
 EOF
 
-sudo installer -pkg DCP-T420W-1.5.1.pkg \
+sudo installer -pkg DCP-T420W-1.5.2.pkg \
      -applyChoiceChangesXML /tmp/sharing.plist -target /
 ```
 
@@ -469,6 +484,7 @@ brscan --mode gray --out receipt.pdf
 brscan --mode lineart --rotate 180 --out doc.pdf
 brscan --crop a6 --out photo.jpg         # crop from the top-left of the glass
 brscan --raw --out exactly-what-it-sent.jpg
+brscan --status                          # query state without starting a scan
 brscan --caps                            # what the scanner claims
 brscan --list                            # find scanners on the network
 ```
@@ -500,7 +516,7 @@ axis separately. See [PITFALLS.md §2.3](PITFALLS.md).
 
 PDFs generated from these images use the physical dimensions inferred from
 the reported platen size, with cropping rounded to source pixels and width
-and height swapped for 90°/270° rotation. Both clients preserve these dimensions
+and height swapped for 90°/270° rotation. `brscan` preserves these dimensions
 even after grayscale or lineart conversion. The requested `--dpi` does not
 determine PDF page size, since this firmware ignores it.
 
@@ -512,7 +528,7 @@ threshold must be 1–254. A failed page transfer reports an error and releases
 the scanner job; it does not report a partially downloaded scan as successful.
 Malformed capabilities, invalid platen dimensions, and failed capabilities
 requests are rejected before creating a scan job. Multiple returned pages use
-distinct names (`scan`, `scan-2`, or `scan.png`, `scan-2.png`) in both clients.
+distinct names (`scan`, `scan-2`, or `scan.png`, `scan-2.png`).
 The native client also handles Ctrl+C and SIGTERM during page transfers:
 it cancels the pending request, attempts to release the scanner job, and exits
 with status 130 or 143. Job deletion remains best-effort if the device is
@@ -567,7 +583,7 @@ a loopback eSCL server. It never discovers or operates a physical printer.
 The macOS PDF pipeline tests also verify quality, borderless paper, and odd/even
 page selection and page order through `cgpdftoraster`.
 `BROTHER_FILTER` and `BROTHER_SCANNER` can point to sanitizer builds or binaries
-extracted from an installer package.
+extracted from an installer package. Set `BROTHER_PPD` to test the packaged PPD.
 
 ### Device limits and error handling
 

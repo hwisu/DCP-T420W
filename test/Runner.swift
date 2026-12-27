@@ -228,7 +228,8 @@ enum TestConfig {
     }
 
     static var ppd: String {
-        root.appendingPathComponent("ppd/Brother-DCP-T420W.ppd").path
+        ProcessInfo.processInfo.environment["BROTHER_PPD"]
+            ?? root.appendingPathComponent("ppd/Brother-DCP-T420W.ppd").path
     }
 }
 

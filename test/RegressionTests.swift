@@ -246,6 +246,27 @@ func rasterTests() -> [TestCase] {
                 try expectEqual(h.string("MediaType"), keyword, choice)
             }
         },
+        TestCase(name: "RasterTests.test_ipp_media_type_and_ppd_precedence") {
+            let cases = [
+                ("media-type=stationery-inkjet", "stationery-inkjet"),
+                ("media-type=photographic-glossy", "photographic-glossy"),
+                ("media-type=com.brother-bp71", "com.brother-bp71"),
+                ("MediaType=photographic-glossy", "photographic-glossy"),
+                ("media-type=photographic-glossy MediaType=Stationery", "stationery"),
+                ("media-type=stationery MediaType=Com.brotherBp71", "com.brother-bp71"),
+                ("PageSize=3.5x5.Borderless media-type=photographic-glossy", "photographic-glossy"),
+            ]
+            for (options, expected) in cases {
+                let result = try convertRaster(makeRaster(), options: options)
+                try expectEqual(result.returncode, 0, "\(options) \(result.stderrText)")
+                let header = try parsePWGHeader(result.stdout, offset: 4)
+                try expectEqual(header.string("MediaType"), expected, options)
+            }
+            let conflict = try convertRaster(
+                makeRaster(), options: "PageSize=3.5x5.Borderless media-type=stationery")
+            try expectEqual(conflict.returncode, 1, conflict.stderrText)
+            try expectTrue(conflict.stdout.isEmpty)
+        },
         TestCase(name: "RasterTests.test_cups_backend_media_mapping") {
             guard let handle = dlopen("/usr/lib/libcups.2.dylib", RTLD_LAZY) else {
                 try fail("Failed to dlopen libcups.2.dylib")
@@ -546,6 +567,8 @@ final class MockScannerServer: @unchecked Sendable {
     private let caps: Data
     private let capsStatus: Int
     private let createStatus: Int
+    private let statusReply: (Int, Data)
+    private let pageHeaders: [String: String]
 
     private let lock = NSLock()
     private var pages: [MockPage]
@@ -560,13 +583,17 @@ final class MockScannerServer: @unchecked Sendable {
         location: String = "/eSCL/ScanJobs/job",
         caps: Data = defaultCapsXML,
         capsStatus: Int = 200,
-        createStatus: Int = 201
+        createStatus: Int = 201,
+        statusReply: (Int, Data) = (200, defaultStatusXML),
+        pageHeaders: [String: String] = [:]
     ) throws {
         self.pages = pages
         self.location = location
         self.caps = caps
         self.capsStatus = capsStatus
         self.createStatus = createStatus
+        self.statusReply = statusReply
+        self.pageHeaders = pageHeaders
 
         let fd = Darwin.socket(AF_INET, SOCK_STREAM, 0)
         guard fd >= 0 else { throw TestFailure("socket() failed: \(errno)") }
@@ -710,7 +737,7 @@ final class MockScannerServer: @unchecked Sendable {
             if path.hasSuffix("ScannerCapabilities") {
                 sendResponse(fd, status: capsStatus, body: caps)
             } else if path.hasSuffix("ScannerStatus") {
-                sendResponse(fd, status: 200, body: defaultStatusXML)
+                sendResponse(fd, status: statusReply.0, body: statusReply.1)
             } else if path.hasSuffix("NextDocument") {
                 switch nextPageReply() {
                 case .disconnect:
@@ -719,7 +746,7 @@ final class MockScannerServer: @unchecked Sendable {
                     Darwin.close(fd)
                     closed = true
                 case .reply(let code, let body):
-                    sendResponse(fd, status: code, body: body)
+                    sendResponse(fd, status: code, body: body, headers: pageHeaders)
                 case .dynamic:
                     break
                 }
@@ -764,11 +791,14 @@ private func withScannerServer(
     caps: Data = defaultCapsXML,
     capsStatus: Int = 200,
     createStatus: Int = 201,
+    statusReply: (Int, Data) = (200, defaultStatusXML),
+    pageHeaders: [String: String] = [:],
     _ body: (MockScannerServer) throws -> Void
 ) throws {
     let server = try MockScannerServer(
         pages: pages, location: location, caps: caps,
-        capsStatus: capsStatus, createStatus: createStatus)
+        capsStatus: capsStatus, createStatus: createStatus,
+        statusReply: statusReply, pageHeaders: pageHeaders)
     defer { server.stop() }
     try body(server)
 }
@@ -798,6 +828,44 @@ func scannerTests() -> [TestCase] {
                     TestConfig.scanner, ["--host", "127.0.0.1"] + args, timeout: 5)
                 try expectEqual(result.returncode, 2, "\(args): \(result.stderrText)")
                 try expectFalse(result.stderrText.contains("Scanning"), "\(args)")
+            }
+        },
+        TestCase(name: "ScannerTests.test_status_requires_a_successful_state_reply") {
+            let cases = [
+                (503, defaultStatusXML),
+                (200, Data("<ScannerStatus/>".utf8)),
+                (200, Data("<ScannerStatus><State> </State></ScannerStatus>".utf8)),
+                (200, Data("not xml".utf8)),
+            ]
+            try withTempDir { tmp in
+                let output = tmp.appendingPathComponent("unused")
+                try withScannerServer(pages: []) { server in
+                    let result = try runScanner(port: server.port, output: output, ["--status"])
+                    try expectEqual(result.returncode, 0, result.stderrText)
+                    try expectEqual(result.stdoutText, "Idle\n")
+                }
+                for reply in cases {
+                    try withScannerServer(pages: [], statusReply: reply) { server in
+                        let result = try runScanner(port: server.port, output: output, ["--status"])
+                        try expectEqual(result.returncode, 1, result.stdoutText)
+                        try expectTrue(result.stdout.isEmpty)
+                        try expectTrue(
+                            result.stderrText.contains("ScannerStatus"), result.stderrText)
+                        try expectEqual(server.requests.count, 1)
+                    }
+                }
+            }
+        },
+        TestCase(name: "ScannerTests.test_status_failure_does_not_block_a_scan") {
+            let bytes = Data("page".utf8)
+            try withTempDir { tmp in
+                try withScannerServer(pages: [.reply(200, bytes)], statusReply: (503, Data())) {
+                    server in
+                    let output = tmp.appendingPathComponent("scan.raw")
+                    let result = try runScanner(port: server.port, output: output, ["--raw"])
+                    try expectEqual(result.returncode, 0, result.stderrText)
+                    try expectEqual(try Data(contentsOf: output), bytes)
+                }
             }
         },
         TestCase(name: "ScannerTests.test_job_locations_and_cleanup") {
@@ -919,6 +987,61 @@ func scannerTests() -> [TestCase] {
                 }
             }
         },
+        TestCase(name: "ScannerTests.test_next_document_always_fetches_a_new_page") {
+            let pages = [Data("first".utf8), Data("second".utf8)]
+            try withTempDir { tmp in
+                try withScannerServer(
+                    pages: pages.map { .reply(200, $0) },
+                    pageHeaders: ["Cache-Control": "max-age=1"]
+                ) { server in
+                    let output = tmp.appendingPathComponent("scan.raw")
+                    let result = try runScanner(port: server.port, output: output, ["--raw"])
+                    try expectEqual(result.returncode, 0, result.stderrText)
+                    try expectEqual(try Data(contentsOf: output), pages[0])
+                    try expectEqual(
+                        try Data(contentsOf: tmp.appendingPathComponent("scan-2.raw")), pages[1])
+                    try expectEqual(
+                        try FileManager.default.contentsOfDirectory(atPath: tmp.path).count, 2)
+                    try expectEqual(
+                        server.requests.filter { $0.1.hasSuffix("/NextDocument") }.count, 3)
+                }
+            }
+        },
+        TestCase(name: "ScannerTests.test_invalid_pdf_preserves_existing_output") {
+            let invalid = Data("%PDF-1.4\nincomplete".utf8)
+            let original = Data("original".utf8)
+            try withTempDir { tmp in
+                let output = tmp.appendingPathComponent("scan.pdf")
+                try original.write(to: output)
+                try withScannerServer(pages: [.reply(200, invalid)]) { server in
+                    let result = try runScanner(port: server.port, output: output, [])
+                    try expectEqual(result.returncode, 1, result.stdoutText)
+                    try expectFalse(result.stdoutText.contains("Wrote"))
+                    try expectEqual(try Data(contentsOf: output), original)
+                }
+                try withScannerServer(pages: [.reply(200, invalid)]) { server in
+                    let result = try runScanner(port: server.port, output: output, ["--raw"])
+                    try expectEqual(result.returncode, 0, result.stderrText)
+                    try expectEqual(try Data(contentsOf: output), invalid)
+                }
+            }
+        },
+        TestCase(name: "ScannerTests.test_output_errors_are_reported") {
+            try withTempDir { tmp in
+                let source = tmp.appendingPathComponent("source.png")
+                try writePNG(to: source, rows: [Data([128])], width: 1, height: 1, bpp: 1)
+                let image = try Data(contentsOf: source)
+                for ext in ["pdf", "png", "jpg"] {
+                    try withScannerServer(pages: [.reply(200, image)]) { server in
+                        let output = tmp.appendingPathComponent("missing/scan.\(ext)")
+                        let result = try runScanner(port: server.port, output: output, [])
+                        try expectEqual(result.returncode, 1, "\(ext) \(result.stdoutText)")
+                        try expectFalse(result.stdoutText.contains("Wrote"))
+                        try expectFalse(FileManager.default.fileExists(atPath: output.path))
+                    }
+                }
+            }
+        },
         TestCase(name: "ScannerTests.test_native_pdf_passthrough") {
             let pdf = try Data(
                 contentsOf: TestConfig.root.appendingPathComponent("test/testpage-a4.pdf"))
@@ -929,6 +1052,13 @@ func scannerTests() -> [TestCase] {
                         port: server.port, output: output, ["--rotate", "90"])
                     try expectEqual(result.returncode, 0, result.stderrText)
                     try expectEqual(try Data(contentsOf: output), pdf)
+                }
+                try withScannerServer(pages: [.reply(200, pdf)]) { server in
+                    let output = tmp.appendingPathComponent("scan.png")
+                    let result = try runScanner(port: server.port, output: output, [])
+                    try expectEqual(result.returncode, 1)
+                    try expectTrue(result.stderrText.contains("PDF"), result.stderrText)
+                    try expectFalse(FileManager.default.fileExists(atPath: output.path))
                 }
             }
         },

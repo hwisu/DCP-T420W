@@ -10,10 +10,16 @@
 #
 set -euo pipefail
 
-VERSION="${1:-1.5.1}"
 IDENTIFIER="com.hwisu.dcp-t420w"
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 BUILD="$HERE/build"
+PPD="$HERE/ppd/Brother-DCP-T420W.ppd"
+# Default to the driver version so normal releases need only one version bump.
+VERSION="${1:-$(awk -F '"' '/^\*FileVersion:/ { print $2; exit }' "$PPD")}"
+if [ -z "$VERSION" ]; then
+    echo "Cannot determine the driver version from $PPD" >&2
+    exit 1
+fi
 
 # Stage the payload on the boot volume rather than in the repo, so build output
 # never lands in the working tree and ownership behaves on volumes mounted
@@ -70,7 +76,7 @@ ditto --norsrc --noextattr --noacl \
 # The committed PPD is kept identical to genppd.swift output by `make check`.
 echo "  copying PPD"
 ditto --norsrc --noextattr --noacl \
-    "$HERE/ppd/Brother-DCP-T420W.ppd" \
+    "$PPD" \
     "$PAYLOAD/Library/Printers/PPDs/Contents/Resources/Brother DCP-T420W.ppd"
 
 chmod 0755 "$PAYLOAD/usr/libexec/cups/filter/rastertobrother" \
@@ -78,6 +84,12 @@ chmod 0755 "$PAYLOAD/usr/libexec/cups/filter/rastertobrother" \
            "$PAYLOAD/usr/local/libexec/brairprint"
 chmod 0644 "$SHARE_PAYLOAD/Library/LaunchDaemons/com.hwisu.dcp-t420w.airprint.plist"
 chmod 0644 "$PAYLOAD/Library/Printers/PPDs/Contents/Resources/Brother DCP-T420W.ppd"
+
+for binary in "$PAYLOAD/usr/libexec/cups/filter/rastertobrother" \
+              "$PAYLOAD/usr/local/bin/brscan" "$PAYLOAD/usr/local/libexec/brairprint"; do
+    xcrun lipo "$binary" -verify_arch arm64
+    xcrun lipo "$binary" -verify_arch x86_64
+done
 
 # Drop what extended attributes we can (quarantine in particular).
 # com.apple.provenance is system-managed and survives this; see the note above.

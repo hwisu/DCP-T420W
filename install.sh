@@ -104,7 +104,7 @@ fi
 if [ -z "$URI" ]; then
   say "Looking for the printer on the network..."
   # Prefer the Bonjour URI: it survives DHCP changes.
-  URI="$(lpinfo -v 2>/dev/null | awk '/dnssd:.*DCP-T420W/ {print $2; exit}')"
+  URI="$(lpinfo -v 2>/dev/null | awk '!found && /dnssd:.*DCP-T420W/ {print $2; found=1}')"
 fi
 
 if [ -z "$URI" ]; then
@@ -133,7 +133,7 @@ cupsenable "$QUEUE" 2>/dev/null || true
 cupsaccept "$QUEUE" 2>/dev/null || true
 
 # Only claim the default if the machine does not already have one.
-if ! lpstat -d 2>/dev/null | grep -q ':'; then
+if ! lpstat -d 2>/dev/null | grep ':' >/dev/null; then
   lpadmin -d "$QUEUE"
   say "Set as the default printer."
 fi

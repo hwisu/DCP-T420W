@@ -48,15 +48,17 @@ build/run-tests: test/PWG.swift test/Runner.swift test/RegressionTests.swift tes
 	mkdir -p "$(MODULE_CACHE)"
 	$(SWIFT_BUILD) $^ -lz -o $@
 
-check: all build/genppd build/run-tests
+check: all check-sources build/run-tests
 	./build/run-tests
-	$(MAKE) check-sources
 
-check-sources: build/genppd
+# cupstestppd normally looks for a root-owned filter in /usr/libexec.
+# Check our build here and the PPD's filter routes in PrintPipelineTests.
+check-sources: build/genppd filter
 	mkdir -p build
 	./build/genppd > build/check.ppd
 	cmp build/check.ppd ppd/Brother-DCP-T420W.ppd
-	cupstestppd -q ppd/Brother-DCP-T420W.ppd
+	test -x filter/rastertobrother
+	cupstestppd -q -I filters ppd/Brother-DCP-T420W.ppd
 	plutil -lint -s packaging/launchd/com.hwisu.dcp-t420w.airprint.plist
 	xmllint --noout packaging/distribution.xml
 	@for script in $(SHELL_SCRIPTS); do \
@@ -66,7 +68,7 @@ check-sources: build/genppd
 lint: check-sources
 	$(CLANG_CHECK) $(C_SOURCES)
 	@for src in $(C_SOURCES); do \
-		out="$$($(CLANG) --analyze -Xanalyzer -analyzer-output=text -isysroot "$(SDK)" -mmacosx-version-min=11.0 -o build/analyze.plist "$$src" 2>&1)"; \
+		out="$$($(CLANG) --analyze -Xanalyzer -analyzer-output=text -isysroot "$(SDK)" -mmacosx-version-min=11.0 -o build/analyze.plist "$$src" 2>&1)" || { echo "$$out"; exit 1; }; \
 		if [ -n "$$out" ]; then echo "$$out"; exit 1; fi; \
 	done
 	xcrun clang-format --dry-run --Werror $(C_SOURCES)

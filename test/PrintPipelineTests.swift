@@ -157,6 +157,18 @@ private func checkPipeline(
 
 func printPipelineTests() -> [TestCase] {
     [
+        TestCase(name: "PrintPipelineTests.test_ppd_filter_routes") {
+            let ppd = try String(contentsOfFile: TestConfig.ppd, encoding: .utf8)
+            let routes = ppd.components(separatedBy: .newlines).filter {
+                $0.hasPrefix("*cupsFilter")
+            }
+            try expectEqual(
+                routes.sorted(),
+                [
+                    #"*cupsFilter2: "application/vnd.cups-raster image/pwg-raster 20 rastertobrother""#,
+                    #"*cupsFilter2: "image/urf image/pwg-raster 40 rastertobrother""#,
+                ])
+        },
         TestCase(name: "PrintPipelineTests.test_default_reverse_and_explicit_page_order") {
             let modes: [(String?, (UInt32, UInt32))] = [
                 (nil, (2480, 3508)),

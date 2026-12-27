@@ -163,6 +163,15 @@ struct HTTPReply: Sendable {
     let data: Data
 }
 
+// Each GET of the same NextDocument URL consumes a different page.
+// Keep scan data out of the shared URL cache, even for cacheable replies.
+private let scannerSession: URLSession = {
+    let config = URLSessionConfiguration.ephemeral
+    config.urlCache = nil
+    config.requestCachePolicy = .reloadIgnoringLocalCacheData
+    return URLSession(configuration: config)
+}()
+
 /// Hands the URLSession callback's result to the thread waiting on it.
 private final class Completion: @unchecked Sendable {
     private let lock = NSLock()
@@ -196,7 +205,7 @@ func http(
 
     let sem = DispatchSemaphore(value: 0)
     let completion = Completion()
-    let task = URLSession.shared.dataTask(with: req) { data, response, error in
+    let task = scannerSession.dataTask(with: req) { data, response, error in
         if let error {
             completion.finish(.failure(error))
         } else if let r = response as? HTTPURLResponse {
@@ -327,14 +336,16 @@ func scanSettings(
     """.data(using: .utf8)!
 }
 
-func scannerState(base: URL) -> String {
-    guard
-        let reply = try? http(
-            "GET", base.appendingPathComponent("ScannerStatus"),
-            timeout: 15),
-        let doc = try? XMLDocument(data: reply.data),
-        let state = values(in: doc, "State").first
-    else { return "Unknown" }
+func scannerState(base: URL) throws -> String {
+    let reply = try http("GET", base.appendingPathComponent("ScannerStatus"), timeout: 15)
+    guard reply.status == 200 else {
+        throw ScanError("ScannerStatus returned HTTP \(reply.status).")
+    }
+    guard let doc = try? XMLDocument(data: reply.data),
+        let state = values(in: doc, "State", under: "ScannerStatus").first, !state.isEmpty
+    else {
+        throw ScanError("ScannerStatus did not contain a readable state.")
+    }
     return state
 }
 
@@ -461,13 +472,16 @@ func write(
     _ img: CGImage, to url: URL, format: OutputFormat,
     widthMM: Double, heightMM: Double
 ) throws {
+    // Finish encoding before replacing any existing scan. In particular,
+    // closePDF() cannot report a filesystem write error to its caller.
+    let encoded = NSMutableData()
     if format == .pdf {
         // PDF coordinates are points (1/72 inch), not scanner pixels. The
         // platen supplies the physical size even when the firmware ignores DPI.
         var box = CGRect(
             x: 0, y: 0, width: widthMM / mmPerInch * 72,
             height: heightMM / mmPerInch * 72)
-        guard let consumer = CGDataConsumer(url: url as CFURL),
+        guard let consumer = CGDataConsumer(data: encoded),
             let ctx = CGContext(consumer: consumer, mediaBox: &box, nil)
         else {
             throw ScanError("Could not create \(url.lastPathComponent).")
@@ -476,18 +490,19 @@ func write(
         ctx.draw(img, in: box)
         ctx.endPDFPage()
         ctx.closePDF()
-        return
+    } else {
+        let type = (format == .png ? UTType.png : UTType.jpeg).identifier as CFString
+        guard let dest = CGImageDestinationCreateWithData(encoded, type, 1, nil) else {
+            throw ScanError("Could not create \(url.lastPathComponent).")
+        }
+        let opts: [CFString: Any] = [kCGImageDestinationLossyCompressionQuality: 0.9]
+        CGImageDestinationAddImage(dest, img, opts as CFDictionary)
+        guard CGImageDestinationFinalize(dest) else {
+            throw ScanError("Could not encode \(url.lastPathComponent).")
+        }
     }
-
-    let type = (format == .png ? UTType.png : UTType.jpeg).identifier as CFString
-    guard let dest = CGImageDestinationCreateWithURL(url as CFURL, type, 1, nil) else {
-        throw ScanError("Could not create \(url.lastPathComponent).")
-    }
-    let opts: [CFString: Any] = [kCGImageDestinationLossyCompressionQuality: 0.9]
-    CGImageDestinationAddImage(dest, img, opts as CFDictionary)
-    guard CGImageDestinationFinalize(dest) else {
-        throw ScanError("Could not write \(url.lastPathComponent).")
-    }
+    try cancellation.check()
+    try Data(referencing: encoded).write(to: url, options: .atomic)
 }
 
 // MARK: - CLI
@@ -577,7 +592,7 @@ let usage = """
       --raw              save the scanner's bytes untouched
       --caps             show what the scanner claims, and exit
       --list             list scanners, and exit
-      --status           print scanner state, and exit
+      --status           print scanner state, exit 1 if unavailable
       -v, --verbose
 
     The DCP-T420W firmware ignores eSCL scan settings, so --mode, --crop,
@@ -658,7 +673,17 @@ struct ScanOptions {
 func savePage(_ data: Data, to url: URL, options: ScanOptions, caps: PlatenCaps) throws {
     try cancellation.check()
     if options.raw || data.starts(with: "%PDF".utf8) {
-        try data.write(to: url)
+        if !options.raw {
+            guard options.outputFormat == .pdf else {
+                throw ScanError("Scanner returned a PDF instead of the requested image.")
+            }
+            guard let provider = CGDataProvider(data: data as CFData),
+                let document = CGPDFDocument(provider), document.page(at: 1) != nil
+            else {
+                throw ScanError("Scanner returned an unreadable PDF.")
+            }
+        }
+        try data.write(to: url, options: .atomic)
         return
     }
 
@@ -730,7 +755,7 @@ func main() -> Int32 {
         guard let base = comps.url else { throw ScanError("Bad scanner address.") }
 
         if options.wantStatus {
-            let state = scannerState(base: base)
+            let state = try scannerState(base: base)
             try cancellation.check()
             print(state)
             return 0
@@ -753,10 +778,11 @@ func main() -> Int32 {
             + (options.raw ? "jpg" : options.outputFormat.ext)
         let baseName = options.outPath ?? defaultName
 
-        let state = scannerState(base: base)
-        if state != "Idle" && state != "Unknown" {
+        // A status query is advisory when the user requested a scan.
+        if let state = try? scannerState(base: base), state != "Idle" && state != "Unknown" {
             err("Scanner state is \(state); trying anyway...")
         }
+        try cancellation.check()
 
         let mime = options.outputFormat == .pdf ? "application/pdf" : "image/jpeg"
         let settings = scanSettings(

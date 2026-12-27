@@ -186,25 +186,31 @@ typedef struct
 } page_layout_t;
 
 /*
- * Map a PPD *MediaType choice onto the exact IPP keyword the DCP-T420W
- * publishes in media-type-supported. CUPS derives the same keywords from the
- * choice names via pwg_unppdize_name(), but we state them explicitly so the
- * raster header's MediaType field matches the IPP attribute the backend sends.
+ * Accept both PPD choices and the printer's IPP media-type keywords.
+ * Old queues have a different spelling for the BP71 choice.
  */
-static const char *
-media_type_keyword(const char *choice)
+typedef struct
 {
-  if (!choice || !*choice)
-    return ("stationery");
+  const char *choice, *keyword, *legacy;
+} media_type_t;
 
-  if (!strcasecmp(choice, "StationeryInkjet"))
-    return ("stationery-inkjet");
-  if (!strcasecmp(choice, "PhotographicGlossy"))
-    return ("photographic-glossy");
-  if (!strcasecmp(choice, "com.brother-bp71") || !strcasecmp(choice, "Com.brotherBp71"))
-    return ("com.brother-bp71");
+static const media_type_t *
+find_media_type(const char *value)
+{
+  static const media_type_t types[] = {
+      {"Stationery", "stationery", NULL},
+      {"StationeryInkjet", "stationery-inkjet", NULL},
+      {"PhotographicGlossy", "photographic-glossy", NULL},
+      {"com.brother-bp71", "com.brother-bp71", "Com.brotherBp71"},
+  };
 
-  return ("stationery");
+  if (value)
+    for (size_t i = 0; i < sizeof(types) / sizeof(types[0]); i++)
+      if (!strcasecmp(value, types[i].choice) || !strcasecmp(value, types[i].keyword) ||
+          (types[i].legacy && !strcasecmp(value, types[i].legacy)))
+        return (&types[i]);
+
+  return (NULL);
 }
 
 /*
@@ -242,19 +248,28 @@ load_job_options(const char *option_string, job_options_t *job)
   }
 
   ppdMarkDefaults(ppd);
-  /* Preserve command-line jobs using the old BP71 spelling. Only translate
-   * after the queue's PPD has been upgraded; old queues still use the alias. */
-  const char *media_option = cupsGetOption("MediaType", num_options, options);
-  if (media_option && !strcasecmp(media_option, "Com.brotherBp71") &&
-      ppdFindChoice(ppdFindOption(ppd, "MediaType"), "com.brother-bp71"))
-    num_options = cupsAddOption("MediaType", "com.brother-bp71", num_options, &options);
+  /* cupsMarkOptions does not map a standalone media-type. Translate before
+   * checking constraints, giving an explicit PPD option precedence. */
+  const char *explicit_type = cupsGetOption("MediaType", num_options, options);
+  const media_type_t *type = find_media_type(
+      explicit_type ? explicit_type : cupsGetOption("media-type", num_options, options));
+  if (type)
+  {
+    ppd_option_t *paper = ppdFindOption(ppd, "MediaType");
+    const char *name = type->choice;
+    if (paper && type->legacy && !ppdFindChoice(paper, name))
+      name = type->legacy;
+    if (paper && ppdFindChoice(paper, name) && (!explicit_type || strcasecmp(explicit_type, name)))
+      num_options = cupsAddOption("MediaType", name, num_options, &options);
+  }
   cupsMarkOptions(ppd, num_options, options);
 
   if (ppdConflicts(ppd))
     error = "Conflicting print options (check paper size and media type).";
 
-  if ((choice = ppdFindMarkedChoice(ppd, "MediaType")) != NULL)
-    job->media_type = media_type_keyword(choice->choice);
+  if ((choice = ppdFindMarkedChoice(ppd, "MediaType")) != NULL &&
+      (type = find_media_type(choice->choice)) != NULL)
+    job->media_type = type->keyword;
 
   if ((choice = ppdFindMarkedChoice(ppd, "ColorModel")) != NULL)
     job->want_gray = !strcasecmp(choice->choice, "Gray");

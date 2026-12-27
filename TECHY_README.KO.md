@@ -6,6 +6,18 @@
 빌드·검증, 고장 진단과 보안 설정을 다룹니다. 장치별 관찰 결과와 실측 기록은
 [PITFALLS.md](PITFALLS.md)에 영문으로 보존되어 있습니다.
 
+## 1.5.2 변경 사항
+
+- 인쇄 필터에 `media-type=photographic-glossy`처럼 IPP 용지 종류만 전달해도
+  인화지·잉크젯 용지 설정을 반영합니다. PPD의 `MediaType`을 함께 지정하면 그 값이 우선합니다.
+- `brscan --status`는 연결 실패, HTTP 오류, 상태 값 누락 시 오류를 출력하고 코드 1로
+  종료합니다. 일반 스캔에서는 상태 조회가 실패해도 스캔을 시도합니다.
+- `brscan`은 페이지마다 새 응답을 받아 변환을 마친 뒤 파일을 교체합니다. 기기가 PDF를
+  보내면 첫 페이지를 열 수 있는지 확인합니다. 이미지 출력을 요청했는데 PDF가 오면
+  오류를 알립니다. `--raw`는 기존처럼 받은 바이트를 그대로 저장합니다.
+- `make check`는 이 맥에 드라이버를 미리 설치하지 않아도 실행할 수 있습니다.
+  패키지 기본 버전은 PPD에서 읽고 세 실행 파일의 Apple Silicon·Intel 지원 여부를 검사합니다.
+
 ## 1.5.0: 기본 인쇄 옵션과 DPI 표시
 
 - `APAirPrint: True`로 macOS 기본 컬러 스위치와 **미디어 및 품질** 컨트롤을 사용합니다.
@@ -72,8 +84,8 @@ lpoptions -p Brother_DCP_T420W -r outputorder
 
 실행 파일은 arm64·x86_64 유니버설 바이너리이며 최소 배포 대상은 macOS 11.0입니다.
 최소 배포 대상 지정은 해당 OS에서 실제 사용을 검증했다는 뜻이 아닙니다.
-v1.3.4 사용자 보고는 모든 기능의 상세 시험이나 v1.4.0·Brother ICA 호환성 확인을
-대신하지 않습니다.
+위 사용자 보고는 v1.3.4에 한정됩니다. 이후 버전과 별도 Brother ICA 드라이버의
+호환성은 별도로 확인해야 합니다.
 
 ## 설치와 업그레이드
 
@@ -87,7 +99,7 @@ macOS에서 차단될 수 있습니다. 이 저장소의 파일을 신뢰하는 
 Gatekeeper를 시스템 전체에서 해제할 필요는 없습니다.
 
 ```sh
-sudo installer -pkg DCP-T420W-1.5.1.pkg -target /
+sudo installer -pkg DCP-T420W-1.5.2.pkg -target /
 ```
 
 명령줄 설치는 공유 선택 화면을 표시하지 않습니다. 공유를 켜는 명령줄 설치 예시는
@@ -115,7 +127,7 @@ Xcode 또는 Command Line Tools(Swift 6 컴파일러·macOS SDK 포함)만 있�
 ```sh
 make
 make check
-./packaging/build-pkg.sh              # build/DCP-T420W-1.5.1.pkg
+./packaging/build-pkg.sh              # build/DCP-T420W-1.5.2.pkg
 sudo ./install.sh                    # 인쇄 드라이버 설치
 sudo make -C scanner install          # brscan 별도 설치
 ```
@@ -177,7 +189,7 @@ PPD의 필터 경로는 다음 두 가지입니다.
   PPD에 중복 기능을 추가하여 두 번 필터링하지 마세요.
 - 이 모델에는 자동 양면 인쇄 기능이 없습니다.
 
-`프린터 옵션 → 프린터 기능`에서 색상·품질·용지 종류를 설정한 뒤, 상단 프리셋 메뉴에서
+기본 화면과 **미디어 및 품질**에서 색상·품질·용지 종류를 설정한 뒤, 상단 프리셋 메뉴에서
 현재 설정을 저장하면 매번 세부 메뉴를 열 필요가 없습니다. 프린트 작업 프리셋에는
 용지 크기·방향·매 수·배율도 함께 저장될 수 있으므로 저장 전 확인하세요.
 
@@ -255,6 +267,7 @@ brscan --mode gray --out receipt.pdf
 brscan --mode lineart --rotate 180 --out doc.pdf
 brscan --crop a6 --out photo.jpg
 brscan --raw --out original.jpg
+brscan --status
 brscan --caps
 brscan --list
 brscan --help
@@ -310,8 +323,8 @@ Clang 정적 분석, 포맷 검사(`xcrun clang-format`, `xcrun swift-format`)�
 - 로컬 가상 eSCL 서버를 사용한 잘못된 옵션·응답·작업 해제·이미지 처리·PDF 물리 크기
 
 이 검사는 실제 프린터를 검색하거나 출력·스캔하지 않습니다. 하드웨어 확인과 구분하세요.
-`BROTHER_FILTER`, `BROTHER_SCANNER` 환경 변수로 패키지에서 추출한 실행 파일이나
-sanitizer 빌드를 지정할 수 있습니다.
+`BROTHER_FILTER`, `BROTHER_SCANNER`, `BROTHER_PPD` 환경 변수로 패키지에서 추출한
+실행 파일과 PPD를 지정할 수 있습니다. 실행 파일은 sanitizer 빌드도 사용할 수 있습니다.
 
 설치된 버전·필터와 프린터 설정을 확인하려면 다음을 사용합니다.
 

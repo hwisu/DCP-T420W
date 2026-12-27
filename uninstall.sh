@@ -44,7 +44,7 @@ rm -f "$PPD_DIR/$PPD_NAME"          && echo "  Removed $PPD_DIR/$PPD_NAME"
 
 # Dropping the queue stops it being advertised, but the daemon-wide switch is
 # not ours to flip back: other printers on this Mac may be relying on it.
-if cupsctl 2>/dev/null | grep -q '^_share_printers=1'; then
+if cupsctl 2>/dev/null | grep '^_share_printers=1' >/dev/null; then
   echo
   echo "Note: macOS printer sharing is still on for this Mac."
   echo "      Turn it off with:  sudo cupsctl --no-share-printers"

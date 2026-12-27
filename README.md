@@ -106,7 +106,8 @@ Users reported **v1.3.4 works fine** on:
 - **Golden Gate 27.0.1 (26A434)**
 - **Tahoe 26.7.1 (25G241)**
 
-These reports concern v1.3.4, not v1.5.0 or Brother's separate ICA driver.
+These user reports cover v1.3.4 only. Later versions and Brother's separate
+ICA driver need their own compatibility checks.
 
 ## If something does not work
 
